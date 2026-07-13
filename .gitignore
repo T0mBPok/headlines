@@ -1,6 +1,7 @@
 .cache
 .venv
 .ipynb_checkpoints
-.output
-.pages
-.reports
+output/
+pages/
+reports/
+reports/
