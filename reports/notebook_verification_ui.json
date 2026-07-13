@@ -1,0 +1,72 @@
+{
+  "saved_at": "2026-07-13T03:21:43.006975+00:00",
+  "index": 7,
+  "decisions": {
+    "/home/t0mb/projects/headlines/pages/1 Акт заложения скважины.jpg": {
+      "title": "Акт заложения скважины",
+      "status": "approved",
+      "note": "",
+      "score": 100.0,
+      "candidate": "Приложение"
+    },
+    "/home/t0mb/projects/headlines/pages/2 Акт о закрытии скважины.png": {
+      "title": "Акт о закрытии буровой скважины",
+      "status": "approved",
+      "note": "",
+      "score": 100.0,
+      "candidate": "AKT о закрытии буровой скважины № J-23-421бис"
+    },
+    "/home/t0mb/projects/headlines/pages/3 Акт о заложении буровой скважины.png": {
+      "title": "Акт о заложении буровой скважины",
+      "status": "approved",
+      "note": "",
+      "score": 100.0,
+      "candidate": "AKT О ЗАЛОЖЕНИИ БУРОВОЙ СКВАЖИНЫ"
+    },
+    "/home/t0mb/projects/headlines/pages/4 Акт осведетельствования и приемки скважины.jpg": {
+      "title": "Акт освидетельствования и приемки скважины сваи",
+      "status": "approved",
+      "note": "",
+      "score": 100.0,
+      "candidate": "Наименование строительной организации Наименование строительного объекта Акт освидетельствования и приемки скважины сваи №"
+    },
+    "/home/t0mb/projects/headlines/pages/5 Паспорт_1.jpg": {
+      "title": "Паспорт разведочно-эксплуатационной скважины на воду",
+      "status": "approved",
+      "note": "",
+      "score": 100.0,
+      "candidate": "паспорт для хозяйственного водоснабжения"
+    },
+    "/home/t0mb/projects/headlines/pages/6 Паспорт_2.jpg": {
+      "title": "Паспорт эксплуатационной скважины на воду",
+      "status": "approved",
+      "note": "",
+      "score": 100.0,
+      "candidate": "3AO ПАСПОРТ ЭКСПЛУТАЦИОННОЙ СКВАЖИНЫ НА ВОДУ"
+    },
+    "/home/t0mb/projects/headlines/pages/7 Паспорт_3.jpg": {
+      "title": "Паспорт скважины",
+      "status": "approved",
+      "note": "",
+      "score": 100.0,
+      "candidate": "ПАСПОРТ артезканокой сквехины в ово"
+    },
+    "/home/t0mb/projects/headlines/pages/8 Паспорт_4.jpg": {
+      "title": "Паспорт эксплуатационной скважины на воду",
+      "status": "approved",
+      "note": "",
+      "score": 100.0,
+      "candidate": "ПАСПОРТ эксплуатационной (наблодательной,разведочно-эксплуатапнонной) скважины"
+    }
+  },
+  "pages": [
+    "/home/t0mb/projects/headlines/pages/1 Акт заложения скважины.jpg",
+    "/home/t0mb/projects/headlines/pages/2 Акт о закрытии скважины.png",
+    "/home/t0mb/projects/headlines/pages/3 Акт о заложении буровой скважины.png",
+    "/home/t0mb/projects/headlines/pages/4 Акт осведетельствования и приемки скважины.jpg",
+    "/home/t0mb/projects/headlines/pages/5 Паспорт_1.jpg",
+    "/home/t0mb/projects/headlines/pages/6 Паспорт_2.jpg",
+    "/home/t0mb/projects/headlines/pages/7 Паспорт_3.jpg",
+    "/home/t0mb/projects/headlines/pages/8 Паспорт_4.jpg"
+  ]
+}

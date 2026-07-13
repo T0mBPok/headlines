@@ -1,0 +1,74 @@
+[
+  {
+    "source_path": "/home/t0mb/projects/headlines/pages/1 Акт заложения скважины.jpg",
+    "target_path": "/home/t0mb/projects/headlines/output/1_Акт_заложения_скважины.jpg",
+    "title": "Акт заложения скважины",
+    "score": 100.0,
+    "candidate": "Приложение",
+    "status": "copied",
+    "message": "File copied to output."
+  },
+  {
+    "source_path": "/home/t0mb/projects/headlines/pages/2 Акт о закрытии скважины.png",
+    "target_path": "/home/t0mb/projects/headlines/output/2_Акт_о_закрытии_буровой_скважины.png",
+    "title": "Акт о закрытии буровой скважины",
+    "score": 100.0,
+    "candidate": "AKT о закрытии буровой скважины № J-23-421бис",
+    "status": "copied",
+    "message": "File copied to output."
+  },
+  {
+    "source_path": "/home/t0mb/projects/headlines/pages/3 Акт о заложении буровой скважины.png",
+    "target_path": "/home/t0mb/projects/headlines/output/3_Акт_о_заложении_буровой_скважины.png",
+    "title": "Акт о заложении буровой скважины",
+    "score": 100.0,
+    "candidate": "AKT О ЗАЛОЖЕНИИ БУРОВОЙ СКВАЖИНЫ",
+    "status": "copied",
+    "message": "File copied to output."
+  },
+  {
+    "source_path": "/home/t0mb/projects/headlines/pages/4 Акт осведетельствования и приемки скважины.jpg",
+    "target_path": "/home/t0mb/projects/headlines/output/4_Акт_освидетельствования_и_приемки_скважины_сваи.jpg",
+    "title": "Акт освидетельствования и приемки скважины сваи",
+    "score": 100.0,
+    "candidate": "Наименование строительной организации Наименование строительного объекта Акт освидетельствования и приемки скважины сваи №",
+    "status": "copied",
+    "message": "File copied to output."
+  },
+  {
+    "source_path": "/home/t0mb/projects/headlines/pages/5 Паспорт_1.jpg",
+    "target_path": "/home/t0mb/projects/headlines/output/5_Паспорт_разведочно-эксплуатационной_скважины_на_воду.jpg",
+    "title": "Паспорт разведочно-эксплуатационной скважины на воду",
+    "score": 100.0,
+    "candidate": "паспорт для хозяйственного водоснабжения",
+    "status": "copied",
+    "message": "File copied to output."
+  },
+  {
+    "source_path": "/home/t0mb/projects/headlines/pages/6 Паспорт_2.jpg",
+    "target_path": "/home/t0mb/projects/headlines/output/6_Паспорт_эксплуатационной_скважины_на_воду.jpg",
+    "title": "Паспорт эксплуатационной скважины на воду",
+    "score": 100.0,
+    "candidate": "3AO ПАСПОРТ ЭКСПЛУТАЦИОННОЙ СКВАЖИНЫ НА ВОДУ",
+    "status": "copied",
+    "message": "File copied to output."
+  },
+  {
+    "source_path": "/home/t0mb/projects/headlines/pages/7 Паспорт_3.jpg",
+    "target_path": "/home/t0mb/projects/headlines/output/7_Паспорт_скважины.jpg",
+    "title": "Паспорт скважины",
+    "score": 100.0,
+    "candidate": "ПАСПОРТ артезканокой сквехины в ово",
+    "status": "copied",
+    "message": "File copied to output."
+  },
+  {
+    "source_path": "/home/t0mb/projects/headlines/pages/8 Паспорт_4.jpg",
+    "target_path": "/home/t0mb/projects/headlines/output/8_Паспорт_эксплуатационной_скважины_на_воду.jpg",
+    "title": "Паспорт эксплуатационной скважины на воду",
+    "score": 100.0,
+    "candidate": "ПАСПОРТ эксплуатационной (наблодательной,разведочно-эксплуатапнонной) скважины",
+    "status": "copied",
+    "message": "File copied to output."
+  }
+]
