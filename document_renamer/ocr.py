@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import json
 import os
+import threading
 from functools import lru_cache
 from pathlib import Path
 
@@ -32,6 +34,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "rapidocr_config.yml"
 DEFAULT_MODEL_ROOT = PROJECT_ROOT / "models"
 GENERATED_CONFIG_DIR = PROJECT_ROOT / ".cache" / "rapidocr"
+OCR_RESULT_CACHE_DIR = PROJECT_ROOT / ".cache" / "ocr-results"
+OCR_CACHE_VERSION = 1
 RUSSIAN_LANG_HINTS = ("rus", "ru", "cyr", "kk", "kaz", "uk", "be", "bg", "sr")
 V6_REC_KEY_FILES = ("dict.txt", "keys.txt", "ppocr_keys_v1.txt")
 ESLAV_REC_KEY_FILES = ("ppocrv5_eslav_dict.txt", "dict.txt", "keys.txt")
@@ -815,6 +819,7 @@ def extract_lines(
     lang: str = "rus+eng",
     psm: int = 6,
     fast_mode: bool = False,
+    force_fallback: bool = False,
 ) -> list[OCRLine]:
     del psm
     image = preprocess_image(image_path)
@@ -827,7 +832,7 @@ def extract_lines(
 
     line_sets = [primary_lines]
 
-    if _is_strong_line_set(primary_lines):
+    if _is_strong_line_set(primary_lines) and not force_fallback:
         return primary_lines
 
     for variant in variants[1:]:
@@ -861,3 +866,83 @@ def extract_lines(
         )
 
     return _merge_lines(_select_line_sets(line_sets, limit=3))
+
+
+def _ocr_cache_path(
+    image_path: Path,
+    *,
+    lang: str,
+    fast_mode: bool,
+    force_fallback: bool,
+    cache_dir: Path,
+) -> tuple[Path, str]:
+    stat = image_path.stat()
+    fingerprint_payload = {
+        "version": OCR_CACHE_VERSION,
+        "path": str(image_path.resolve()),
+        "size": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
+        "lang": lang,
+        "fast_mode": bool(fast_mode),
+        "force_fallback": bool(force_fallback),
+        "use_cuda": os.getenv("DOCUMENT_RENAMER_RAPIDOCR_USE_CUDA", "0"),
+    }
+    fingerprint = hashlib.sha256(
+        json.dumps(fingerprint_payload, ensure_ascii=True, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+    path_key = hashlib.sha256(str(image_path.resolve()).encode("utf-8")).hexdigest()[:24]
+    mode = "fast" if fast_mode else "full"
+    return cache_dir / f"{path_key}-{mode}.json", fingerprint
+
+
+def extract_lines_cached(
+    image_path: Path,
+    *,
+    lang: str = "rus+eng",
+    psm: int = 6,
+    fast_mode: bool = False,
+    force_fallback: bool = False,
+    cache_dir: Path = OCR_RESULT_CACHE_DIR,
+) -> list[OCRLine]:
+    """Return cached OCR lines when the image and OCR settings are unchanged."""
+    cache_path, fingerprint = _ocr_cache_path(
+        image_path,
+        lang=lang,
+        fast_mode=fast_mode,
+        force_fallback=force_fallback,
+        cache_dir=cache_dir,
+    )
+    try:
+        payload = json.loads(cache_path.read_text(encoding="utf-8"))
+        if payload.get("fingerprint") == fingerprint:
+            return [OCRLine(**line) for line in payload.get("lines", [])]
+    except (OSError, ValueError, TypeError):
+        pass
+
+    lines = extract_lines(
+        image_path,
+        lang=lang,
+        psm=psm,
+        fast_mode=fast_mode,
+        force_fallback=force_fallback,
+    )
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "fingerprint": fingerprint,
+        "lines": [
+            {
+                "text": line.text,
+                "confidence": line.confidence,
+                "left": line.left,
+                "top": line.top,
+                "width": line.width,
+                "height": line.height,
+                "y_ratio": line.y_ratio,
+            }
+            for line in lines
+        ],
+    }
+    temporary_path = cache_path.with_suffix(f".{threading.get_ident()}.tmp")
+    temporary_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    temporary_path.replace(cache_path)
+    return lines

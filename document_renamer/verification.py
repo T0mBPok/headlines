@@ -89,6 +89,7 @@ def build_session(
     top_ratio: float,
     max_lines: int,
     unknown_title: str,
+    workers: int = 1,
 ) -> dict[str, object]:
     analyses = analyze_folder(
         folder,
@@ -102,6 +103,7 @@ def build_session(
         max_lines=max_lines,
         unknown_title=unknown_title,
         show_progress=True,
+        workers=workers,
     )
     return {
         "folder": str(folder),
@@ -295,6 +297,7 @@ def run_verification(
     host: str,
     port: int,
     resume: bool,
+    workers: int = 1,
 ) -> None:
     if resume and session_path.exists():
         print(f"Resuming verification session: {session_path}")
@@ -310,6 +313,7 @@ def run_verification(
             top_ratio=top_ratio,
             max_lines=max_lines,
             unknown_title=unknown_title,
+            workers=workers,
         )
         save_session(session, session_path)
         print(f"Verification session saved to: {session_path}")

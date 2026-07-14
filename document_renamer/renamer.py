@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 import shutil
 
 from .dictionary_loader import load_dictionary
 from .matcher import find_best_title
 from .models import PageAnalysis, RenameResult
-from .ocr import extract_lines
+from .ocr import extract_lines_cached
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
 
@@ -72,7 +73,9 @@ def analyze_image(
     unknown_title: str,
 ) -> PageAnalysis:
     try:
-        lines = extract_lines(image_path, lang=lang, psm=psm, fast_mode=fast_ocr)
+        # Kept in the public API for compatibility; document analysis is intentionally single-pass.
+        del fast_ocr
+        lines = extract_lines_cached(image_path, lang=lang, psm=psm, fast_mode=True)
         match = find_best_title(
             lines,
             entries,
@@ -81,6 +84,7 @@ def analyze_image(
             max_lines=max_lines,
             unknown_title=unknown_title,
         )
+
         return PageAnalysis(
             source_path=image_path,
             page_label=page_label(image_path),
@@ -117,30 +121,49 @@ def analyze_folder(
     max_lines: int,
     unknown_title: str,
     show_progress: bool = False,
+    workers: int = 1,
 ) -> list[PageAnalysis]:
     entries = load_dictionary(dictionary_path, use_variants=use_variants)
-    analyses: list[PageAnalysis] = []
     image_paths = list_image_paths(folder)
     total = len(image_paths)
 
-    for index, image_path in enumerate(image_paths, start=1):
-        if show_progress:
-            print(f"[{index}/{total}] analyzing {image_path.name}")
-        analyses.append(
-            analyze_image(
-                image_path,
-                entries=entries,
-                lang=lang,
-                psm=psm,
-                fast_ocr=fast_ocr,
-                threshold=threshold,
-                top_ratio=top_ratio,
-                max_lines=max_lines,
-                unknown_title=unknown_title,
-            )
+    def analyze_path(image_path: Path) -> PageAnalysis:
+        return analyze_image(
+            image_path,
+            entries=entries,
+            lang=lang,
+            psm=psm,
+            fast_ocr=fast_ocr,
+            threshold=threshold,
+            top_ratio=top_ratio,
+            max_lines=max_lines,
+            unknown_title=unknown_title,
         )
 
-    return analyses
+    worker_count = max(1, int(workers))
+    if worker_count == 1 or total <= 1:
+        analyses: list[PageAnalysis] = []
+        for index, image_path in enumerate(image_paths, start=1):
+            if show_progress:
+                print(f"[{index}/{total}] analyzing {image_path.name}")
+            analyses.append(analyze_path(image_path))
+        return analyses
+
+    ordered_results: list[PageAnalysis | None] = [None] * total
+    with ThreadPoolExecutor(
+        max_workers=min(worker_count, total),
+        thread_name_prefix="document-ocr",
+    ) as executor:
+        futures = {executor.submit(analyze_path, path): index for index, path in enumerate(image_paths)}
+        completed = 0
+        for future in as_completed(futures):
+            index = futures[future]
+            ordered_results[index] = future.result()
+            completed += 1
+            if show_progress:
+                print(f"[{completed}/{total}] analyzed {image_paths[index].name}")
+
+    return [result for result in ordered_results if result is not None]
 
 
 def process_folder(
@@ -158,6 +181,7 @@ def process_folder(
     unknown_title: str,
     rename_unknown: bool,
     output_dir: Path | None = None,
+    workers: int = 1,
 ) -> list[RenameResult]:
     analyses = analyze_folder(
         folder,
@@ -170,6 +194,7 @@ def process_folder(
         top_ratio=top_ratio,
         max_lines=max_lines,
         unknown_title=unknown_title,
+        workers=workers,
     )
     if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)

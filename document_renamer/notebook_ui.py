@@ -7,7 +7,9 @@ import json
 import mimetypes
 import re
 import shutil
+import threading
 from collections import Counter
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -16,9 +18,9 @@ import ipywidgets as W
 from IPython.display import HTML as DisplayHTML
 from IPython.display import Image, Markdown, clear_output, display
 
-from .dictionary_loader import load_dictionary
+from .dictionary_loader import increment_usage_counts, load_dictionary
 from .models import PageAnalysis, RenameResult
-from .renamer import analyze_folder, analyze_image, build_output_target_path, list_image_paths, page_label, safe_filename
+from .renamer import analyze_image, build_output_target_path, list_image_paths, page_label, safe_filename, write_report
 
 
 SEQUENCE_SUFFIX_RE = re.compile(r"^(?P<base>.*?)(?:\s+\((?P<index>\d+)\))?$")
@@ -183,6 +185,7 @@ def load_verification_ui_state(
     default_state: dict[str, object] = {
         "index": 0,
         "decisions": {},
+        "finalized": False,
     }
     if not session_path.exists():
         return default_state
@@ -214,6 +217,7 @@ def load_verification_ui_state(
     return {
         "index": index,
         "decisions": sanitized,
+        "finalized": bool(payload.get("finalized", False)),
     }
 
 
@@ -227,6 +231,7 @@ def save_verification_ui_state(
         "saved_at": datetime.now(timezone.utc).isoformat(),
         "index": state["index"],
         "decisions": state["decisions"],
+        "finalized": bool(state.get("finalized", False)),
         "pages": [str(analysis.source_path) for analysis in analyses],
     }
     session_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -247,6 +252,14 @@ def launch_verification_ui(
 
     state = load_verification_ui_state(session_path, analyses)
     title_options = title_options or []
+    title_usage: dict[str, int] = {}
+    if dictionary_path is not None and dictionary_path.exists():
+        dictionary_entries = load_dictionary(dictionary_path)
+        title_usage = {entry.canonical: entry.usage_count for entry in dictionary_entries}
+        title_options = sorted(
+            set(title_options) | set(title_usage),
+            key=lambda title: (-title_usage.get(title, 0), title.casefold()),
+        )
     output_dir = output_dir or session_path.parent.parent / DEFAULT_OUTPUT_DIR_NAME
     flash = {"message": "Интерфейс готов."}
 
@@ -258,10 +271,14 @@ def launch_verification_ui(
     preview_html = W.HTML(layout=W.Layout(width="100%"))
     candidate_html = W.HTML(layout=W.Layout(width="100%"))
     ocr_html = W.HTML(layout=W.Layout(max_height="320px", overflow="auto"))
+    table_html = W.HTML(layout=W.Layout(width="100%", max_height="360px", overflow="auto"))
 
-    title_box = W.Textarea(
+    title_box = W.Combobox(
         description="Заголовок:",
-        layout=W.Layout(width="100%", min_height="88px", height="88px", overflow="hidden"),
+        options=title_options,
+        ensure_option=False,
+        placeholder="Начните вводить или выберите заголовок",
+        layout=W.Layout(width="100%"),
         style={"description_width": "initial"},
     )
     note_box = W.Textarea(
@@ -275,7 +292,11 @@ def launch_verification_ui(
     btn_approve = W.Button(description="Подтвердить", button_style="success")
     btn_skip = W.Button(description="Пропустить", button_style="warning")
     btn_like_prev = W.Button(description="На основе предыдущего", button_style="info")
-    btn_save = W.Button(description="Сохранить")
+    btn_save = W.Button(description="Сохранить черновик")
+    btn_rotate_left = W.Button(description="↶ Повернуть влево 90°")
+    btn_rotate_right = W.Button(description="↷ Повернуть вправо 90°")
+    btn_finish = W.Button(description="Завершить проверку и сохранить файлы", button_style="primary")
+    page_selector = W.Dropdown(description="Открыть страницу:", layout=W.Layout(width="100%"))
 
     def ensure_analysis(index: int) -> PageAnalysis:
         analysis = analyses[index]
@@ -310,14 +331,6 @@ def launch_verification_ui(
         if _append_title_to_dictionary(dictionary_path, title):
             flash["message"] = f"Новый заголовок добавлен в словарь: {title}"
 
-    def resize_title_box(*_) -> None:
-        value = title_box.value or ""
-        visual_lines = 0
-        for line in value.splitlines() or [""]:
-            visual_lines += max(1, (len(line) // 55) + 1)
-        height = min(max(88, visual_lines * 26 + 42), 260)
-        title_box.layout.height = f"{height}px"
-
     def set_decision(
         analysis: PageAnalysis,
         *,
@@ -327,14 +340,18 @@ def launch_verification_ui(
     ) -> None:
         current = decision_for(analysis)
         final_title = title.strip() or selected_title_for(analysis)
-        remember_new_title(final_title)
+        final_status = status or str(current.get("status") or "edited")
+        if final_status == "approved":
+            remember_new_title(final_title)
         state["decisions"][_verification_decision_key(analysis)] = {
             "title": final_title,
-            "status": status or str(current.get("status") or "edited"),
+            "status": final_status,
             "note": note if note is not None else str(current.get("note") or ""),
             "score": round(analysis.score, 2),
             "candidate": analysis.candidate,
+            "rotation": int(current.get("rotation") or 0) % 360,
         }
+        state["finalized"] = False
 
     def save_state(message: str) -> None:
         save_verification_ui_state(session_path, state, analyses)
@@ -352,14 +369,45 @@ def launch_verification_ui(
         pending = max(len(analyses) - approved - skipped, 0)
         return approved, skipped, pending
 
+    selector_updating = {"active": False}
+
+    def rotation_for(analysis: PageAnalysis) -> int:
+        return int(decision_for(analysis).get("rotation") or 0) % 360
+
+    def render_table() -> None:
+        rows = []
+        selector_options = []
+        for index, item in enumerate(analyses):
+            decision = decision_for(item)
+            status = str(decision.get("status") or "pending")
+            title = str(decision.get("title") or item.title)
+            rotation = int(decision.get("rotation") or 0) % 360
+            marker = "✓" if status == "approved" else "—" if status == "skipped" else "•"
+            selector_options.append((f"{marker} {index + 1}. {item.source_path.name}", index))
+            rows.append(
+                "<tr>"
+                f"<td>{index + 1}</td><td>{html.escape(item.source_path.name)}</td>"
+                f"<td>{html.escape(title)}</td><td>{html.escape(status)}</td><td>{rotation}°</td>"
+                "</tr>"
+            )
+        selector_updating["active"] = True
+        page_selector.options = selector_options
+        page_selector.value = state["index"]
+        selector_updating["active"] = False
+        table_html.value = (
+            "<table style='width:100%;border-collapse:collapse'>"
+            "<thead><tr><th>#</th><th>Файл</th><th>Заголовок</th><th>Статус</th><th>Поворот</th></tr></thead>"
+            f"<tbody>{''.join(rows)}</tbody></table>"
+        )
+
     def render() -> None:
         analysis = current_analysis()
         decision = decision_for(analysis)
         title_box.value = str(decision.get("title") or analysis.title)
-        resize_title_box()
         note_box.value = str(decision.get("note") or "")
 
         approved, skipped, pending = decision_stats()
+        btn_finish.disabled = pending > 0
         current_status = str(decision.get("status") or "pending")
         progress_html.value = (
             f"<div style='padding:8px 0'><b>Страница {state['index'] + 1} / {len(analyses)}</b>"
@@ -371,10 +419,11 @@ def launch_verification_ui(
         image_title_html.value = (
             "<div style='padding:10px 12px;border:1px solid #d0d7de;border-radius:8px;"
             "margin-bottom:10px;font-weight:600;white-space:normal;overflow-wrap:anywhere;'>"
-            f"{html.escape(analysis.source_path.name)}"
+            f"{html.escape(analysis.source_path.name)} · поворот просмотра: {rotation_for(analysis)}°"
             "</div>"
         )
         update_preview()
+        render_table()
 
         with meta_out:
             clear_output(wait=True)
@@ -428,6 +477,7 @@ def launch_verification_ui(
 
     def render_image(*_) -> None:
         analysis = analyses[state["index"]]
+        rotation = rotation_for(analysis)
         image_src = _image_data_uri(analysis.source_path)
         escaped_name = html.escape(analysis.source_path.name)
         with image_out:
@@ -444,12 +494,21 @@ def launch_verification_ui(
   border-radius: 8px;
   background: #f6f8fa;
 }}
+.document-renamer-rotation-stage {{
+  min-height: 70vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+}}
 .document-renamer-zoom-wrap img {{
   display: block;
   width: 100%;
   height: auto;
   cursor: zoom-in;
-  transition: width .12s ease;
+  transform: rotate({rotation}deg);
+  transform-origin: center center;
+  transition: width .12s ease, transform .16s ease;
 }}
 .document-renamer-zoom-wrap img.document-renamer-zoomed {{
   width: auto;
@@ -459,7 +518,9 @@ def launch_verification_ui(
 }}
 </style>
 <div class="document-renamer-zoom-wrap" title="Кликни по изображению, чтобы приблизить или вернуть обычный размер">
+ <div class="document-renamer-rotation-stage">
   <img src="{image_src}" alt="{escaped_name}" onclick="this.classList.toggle('document-renamer-zoomed')">
+ </div>
 </div>
 """
                 )
@@ -489,17 +550,6 @@ def launch_verification_ui(
                 widgets.append(box_out)
             display(W.HBox(widgets, layout=W.Layout(width="100%", gap="8px", align_items="flex-start")))
 
-    def save_current_copy(analysis: PageAnalysis, title: str) -> Path | None:
-        if analysis.error:
-            flash["message"] = f"Не сохранено: {analysis.error}"
-            return None
-        output_dir.mkdir(parents=True, exist_ok=True)
-        target_path = build_output_target_path(analysis.source_path, title, output_dir)
-        _remove_existing_output_for_page(output_dir, analysis, target_path)
-        shutil.copy2(analysis.source_path, target_path)
-        flash["message"] = f"Файл сохранен: {target_path.name}"
-        return target_path
-
     def remember(status: str | None = None) -> None:
         analysis = current_analysis()
         set_decision(
@@ -524,13 +574,8 @@ def launch_verification_ui(
         move(1)
 
     def on_approve(_):
-        analysis = current_analysis()
         remember("approved")
-        target_path = save_current_copy(analysis, title_for_input(analysis))
-        if target_path is not None:
-            save_state(f"Страница подтверждена и сохранена: {target_path.name}")
-        else:
-            save_state(flash["message"])
+        save_state("Страница подтверждена и добавлена в таблицу.")
         if state["index"] < len(analyses) - 1:
             state["index"] += 1
         render()
@@ -543,13 +588,59 @@ def launch_verification_ui(
         render()
 
     def on_save(_):
+        remember()
+        save_state("Черновик сохранён в таблицу. Файл пока не создавался.")
+        render()
+
+    def rotate(step: int) -> None:
         analysis = current_analysis()
         remember()
-        target_path = save_current_copy(analysis, title_for_input(analysis))
-        if target_path is not None:
-            save_state(f"Файл сохранен: {target_path.name}")
-        else:
-            save_state(flash["message"])
+        decision = decision_for(analysis)
+        decision["rotation"] = (int(decision.get("rotation") or 0) + step) % 360
+        state["finalized"] = False
+        save_state(f"Поворот страницы: {decision['rotation']}°.")
+        render()
+
+    def on_rotate_left(_):
+        rotate(-90)
+
+    def on_rotate_right(_):
+        rotate(90)
+
+    def on_page_selected(change):
+        if selector_updating["active"] or change.get("name") != "value" or change.get("new") is None:
+            return
+        remember()
+        save_state("Текущая страница сохранена в таблицу.")
+        state["index"] = int(change["new"])
+        save_verification_ui_state(session_path, state, analyses)
+        render()
+
+    def on_finish(_):
+        approved, skipped, pending = decision_stats()
+        if pending:
+            flash["message"] = f"Сначала обработайте все страницы. Осталось: {pending}."
+            render()
+            return
+
+        was_finalized = bool(state.get("finalized", False))
+        results = export_notebook_copies(
+            analyses,
+            ui_state_path=session_path,
+            output_dir=output_dir,
+            unknown_title="НЕ_ОПРЕДЕЛЕНО",
+            only_approved=True,
+            dictionary_path=dictionary_path,
+        )
+        write_report(results, session_path.parent / "output_report.json")
+        copied_results = [result for result in results if result.status == "copied"]
+        if dictionary_path is not None and not was_finalized:
+            increment_usage_counts(dictionary_path, Counter(result.title for result in copied_results))
+        state["finalized"] = True
+        save_state(
+            f"Проверка завершена: сохранено {len(copied_results)}, пропущено {skipped}. "
+            f"Папка: {output_dir}"
+        )
         render()
 
     def on_like_prev(_):
@@ -587,17 +678,25 @@ def launch_verification_ui(
     btn_skip.on_click(on_skip)
     btn_like_prev.on_click(on_like_prev)
     btn_save.on_click(on_save)
+    btn_rotate_left.on_click(on_rotate_left)
+    btn_rotate_right.on_click(on_rotate_right)
+    btn_finish.on_click(on_finish)
+    page_selector.observe(on_page_selected, names="value")
     title_box.observe(update_preview, names="value")
-    title_box.observe(resize_title_box, names="value")
 
-    action_controls = W.HBox(
-        [btn_prev, btn_next, btn_like_prev, btn_approve, btn_skip, btn_save],
-        layout=W.Layout(flex_wrap="wrap"),
+    action_controls = W.GridBox(
+        [btn_prev, btn_next, btn_like_prev, btn_approve, btn_skip, btn_save, btn_rotate_left, btn_rotate_right],
+        layout=W.Layout(
+            width="100%",
+            grid_template_columns="repeat(auto-fit, minmax(170px, 1fr))",
+            grid_gap="8px",
+        ),
     )
 
     left_panel = W.VBox(
         [
             progress_html,
+            page_selector,
             meta_out,
             action_controls,
             title_box,
@@ -605,6 +704,9 @@ def launch_verification_ui(
             note_box,
             candidate_html,
             ocr_html,
+            W.HTML("<h3>Таблица проверки</h3>"),
+            table_html,
+            btn_finish,
         ],
         layout=W.Layout(width="45%", min_width="420px"),
     )
@@ -764,33 +866,34 @@ def run_notebook_verification(
     title_options: list[str] | None = None,
     output_dir: Path | None = None,
     show_progress: bool = True,
+    workers: int = 1,
 ) -> tuple[list[PageAnalysis], object]:
     entries = load_dictionary(dictionary_path, use_variants=use_variants)
     image_paths = list_image_paths(pages_dir)
     analyses = [_make_pending_analysis(path) for path in image_paths]
+    worker_count = max(1, min(int(workers), len(image_paths))) if image_paths else 1
+    state_lock = threading.RLock()
+    completed = {"count": 0}
 
     def persist_analyses(current_analyses: list[PageAnalysis]) -> None:
-        save_notebook_session(
-            current_analyses,
-            session_path,
-            dictionary_path=dictionary_path,
-            use_variants=use_variants,
-            lang=lang,
-            fast_ocr=fast_ocr,
-            threshold=threshold,
-            top_ratio=top_ratio,
-            max_lines=max_lines,
-            unknown_title=unknown_title,
-        )
+        with state_lock:
+            save_notebook_session(
+                current_analyses,
+                session_path,
+                dictionary_path=dictionary_path,
+                use_variants=use_variants,
+                lang=lang,
+                fast_ocr=fast_ocr,
+                threshold=threshold,
+                top_ratio=top_ratio,
+                max_lines=max_lines,
+                unknown_title=unknown_title,
+            )
 
-    def load_analysis(index: int) -> PageAnalysis:
-        analysis = analyses[index]
-        if not _is_pending_analysis(analysis):
-            return analysis
-        if show_progress:
-            print(f"[{index + 1}/{len(analyses)}] analyzing {analysis.source_path.name}")
+    def analyze_index(index: int) -> PageAnalysis:
+        source_path = image_paths[index]
         return analyze_image(
-            analysis.source_path,
+            source_path,
             entries=entries,
             lang=lang,
             psm=psm,
@@ -802,8 +905,38 @@ def run_notebook_verification(
         )
 
     persist_analyses(analyses)
-    print("Notebook verification started in lazy mode.")
-    print("Pages are analyzed when you open them in the interface.")
+    executor = ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="document-ocr-bg")
+    futures: list[Future[PageAnalysis]] = [
+        executor.submit(analyze_index, index) for index in range(len(image_paths))
+    ]
+
+    def store_completed(index: int, future: Future[PageAnalysis]) -> None:
+        result = future.result()
+        with state_lock:
+            analyses[index] = result
+            completed["count"] += 1
+            persist_analyses(analyses)
+            current_count = completed["count"]
+        if show_progress:
+            print(f"[фон {current_count}/{len(analyses)}] готово: {result.source_path.name}")
+
+    for index, future in enumerate(futures):
+        future.add_done_callback(lambda completed_future, page_index=index: store_completed(page_index, completed_future))
+
+    def load_analysis(index: int) -> PageAnalysis:
+        with state_lock:
+            current = analyses[index]
+        if not _is_pending_analysis(current):
+            return current
+        if show_progress:
+            print(f"Ожидание страницы {index + 1}: {image_paths[index].name}")
+        result = futures[index].result()
+        with state_lock:
+            analyses[index] = result
+        return result
+
+    print(f"Фоновый OCR запущен. Потоков: {worker_count}.")
+    print("Редактор откроется после готовности первой страницы; остальные обрабатываются параллельно.")
     print(f"Notebook session saved to: {session_path}")
     ui = launch_verification_ui(
         analyses,

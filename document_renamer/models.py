@@ -22,6 +22,7 @@ class TitleEntry:
     keywords: set[str]
     strong_keywords: set[str]
     lead_tokens: tuple[str, ...]
+    usage_count: int = 0
 
 
 @dataclass(slots=True)
@@ -30,6 +31,7 @@ class MatchResult:
     score: float
     candidate: str
     matched_form: str
+    coverage: float = 0.0
 
 
 @dataclass(slots=True)

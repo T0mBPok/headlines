@@ -44,6 +44,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip rotation fallbacks and use only the primary OCR pass.",
     )
     process_folder_parser.add_argument("--threshold", type=float, default=72.0, help="Minimum match score.")
+    process_folder_parser.add_argument("--workers", type=int, default=1, help="OCR worker threads.")
     process_folder_parser.add_argument(
         "--top-ratio",
         type=float,
@@ -110,6 +111,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip rotation fallbacks and use only the primary OCR pass.",
     )
     verify_parser.add_argument("--threshold", type=float, default=72.0, help="Minimum match score.")
+    verify_parser.add_argument("--workers", type=int, default=1, help="OCR worker threads.")
     verify_parser.add_argument(
         "--top-ratio",
         type=float,
@@ -174,6 +176,7 @@ def main() -> int:
             dry_run=args.dry_run,
             unknown_title=args.unknown_title,
             rename_unknown=args.rename_unknown,
+            workers=args.workers,
         )
         print_results(results)
         if args.report:
@@ -197,6 +200,7 @@ def main() -> int:
             host=args.host,
             port=args.port,
             resume=args.resume,
+            workers=args.workers,
         )
         return 0
 

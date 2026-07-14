@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
+import math
 from statistics import median
 
 from rapidfuzz import fuzz
@@ -41,6 +43,11 @@ def _candidate_tokens(text: str) -> set[str]:
 def _sorted_token_key(text: str) -> str:
     tokens = [token for token in text.split() if token]
     return " ".join(sorted(tokens))
+
+
+@lru_cache(maxsize=4096)
+def _form_features(forms: tuple[str, ...]) -> tuple[tuple[str, str, str], ...]:
+    return tuple((form, compact_text(form), _sorted_token_key(form)) for form in forms)
 
 
 def _join_candidate_text(parts: list[str]) -> str:
@@ -235,7 +242,7 @@ def _score_candidate(
     *,
     candidate_variants: set[str],
     normalized_candidate: str,
-) -> tuple[float, str]:
+) -> tuple[float, str, float]:
     text_score = 0.0
     best_form = ""
     candidate_tokens = _candidate_tokens(normalized_candidate)
@@ -250,11 +257,26 @@ def _score_candidate(
         )
         for lead_token in entry.lead_tokens
     )
+    entry_tokens = [token for token in normalize_text(entry.canonical).split() if len(token) >= 2]
+    candidate_token_list = [token for token in normalized_candidate.split() if len(token) >= 2]
+    covered_title_tokens = sum(
+        1
+        for title_token in entry_tokens
+        if any(fuzz.ratio(title_token, candidate_token) >= 82 for candidate_token in candidate_token_list)
+    )
+    title_coverage = covered_title_tokens / max(len(entry_tokens), 1)
+    covered_candidate_tokens = sum(
+        1
+        for candidate_token in candidate_token_list
+        if any(fuzz.ratio(candidate_token, title_token) >= 82 for title_token in entry_tokens)
+    )
+    candidate_coverage = covered_candidate_tokens / max(len(candidate_token_list), 1)
+    balanced_coverage = min(title_coverage, candidate_coverage)
+    overflow_ratio = max(len(entry_tokens) - len(candidate_token_list), 0) / max(len(entry_tokens), 1)
 
+    form_features = _form_features(tuple(sorted(entry.forms)))
     for variant in candidate_variants:
-        for form in entry.forms:
-            compact_form = compact_text(form)
-            sorted_form = _sorted_token_key(form)
+        for form, compact_form, sorted_form in form_features:
             if compact_candidate and compact_candidate == compact_form:
                 score = 100.0
             else:
@@ -285,6 +307,9 @@ def _score_candidate(
     confidence_bonus = min(max(candidate.confidence, 0.0), 100.0) / 100.0 * 8.0
     size_bonus = min(10.0, max(candidate.size_ratio - 1.0, 0.0) * 6.0)
     compact_bonus = 5.0 if compact_candidate and compact_candidate == compact_text(best_form) else 0.0
+    coverage_bonus = balanced_coverage * 22.0
+    overflow_penalty = overflow_ratio * (20.0 if title_coverage < 0.85 else 6.0)
+    frequency_bonus = min(4.0, math.log2(entry.usage_count + 1) * 0.75)
 
     header_penalty = 0.0
     header_hits = len(candidate_tokens & HEADER_TOKENS)
@@ -302,11 +327,14 @@ def _score_candidate(
         + confidence_bonus
         + size_bonus
         + compact_bonus
+        + coverage_bonus
+        + frequency_bonus
         - header_penalty
+        - overflow_penalty
     )
 
     final_score = min(100.0, max(0.0, final_score))
-    return final_score, best_form
+    return final_score, best_form, balanced_coverage
 
 
 def find_best_title(
@@ -332,6 +360,7 @@ def find_best_title(
         candidate="",
         matched_form="",
     )
+    best_usage_count = 0
 
     for candidate in _build_candidates(lines, max_lines=max_lines, top_ratio=top_ratio):
         normalized_candidate = normalize_text(candidate.text)
@@ -339,19 +368,27 @@ def find_best_title(
         relevant_entries = _select_entries(entries, normalized_candidate)
 
         for entry in relevant_entries:
-            score, matched_form = _score_candidate(
+            score, matched_form, coverage = _score_candidate(
                 candidate,
                 entry,
                 candidate_variants=candidate_variants,
                 normalized_candidate=normalized_candidate,
             )
-            if score > best_result.score:
+            is_better = score > best_result.score + 0.75
+            if abs(score - best_result.score) <= 0.75:
+                is_better = coverage > best_result.coverage + 0.02 or (
+                    abs(coverage - best_result.coverage) <= 0.02
+                    and entry.usage_count > best_usage_count
+                )
+            if is_better:
                 best_result = MatchResult(
                     title=entry.canonical,
                     score=score,
                     candidate=candidate.text,
                     matched_form=matched_form,
+                    coverage=coverage,
                 )
+                best_usage_count = entry.usage_count
 
     if best_result.score < threshold:
         return MatchResult(
@@ -359,6 +396,7 @@ def find_best_title(
             score=best_result.score,
             candidate=best_result.candidate,
             matched_form=best_result.matched_form,
+            coverage=best_result.coverage,
         )
 
     return best_result
