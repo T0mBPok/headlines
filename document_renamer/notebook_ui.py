@@ -552,7 +552,6 @@ def launch_verification_ui(
     <span class="document-renamer-zoom-value">100%</span>
     <button type="button" data-zoom="in" title="Увеличить">+</button>
     <button type="button" data-zoom="reset" title="Вернуть исходный масштаб">Сбросить</button>
-    <span class="document-renamer-zoom-hint">Колесо — масштаб · потянуть — перемещение · двойной клик — быстрое увеличение</span>
   </div>
   <div class="document-renamer-zoom-viewport" title="Прокрутите колесо для масштабирования">
     <img src="{image_src}" alt="{escaped_name}" draggable="false">
