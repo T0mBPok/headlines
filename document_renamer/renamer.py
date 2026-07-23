@@ -73,9 +73,15 @@ def analyze_image(
     unknown_title: str,
 ) -> PageAnalysis:
     try:
-        # Kept in the public API for compatibility; document analysis is intentionally single-pass.
+        # Kept in the public API for compatibility; preprocessing variants stay disabled here.
         del fast_ocr
-        lines = extract_lines_cached(image_path, lang=lang, psm=psm, fast_mode=True)
+        lines = extract_lines_cached(
+            image_path,
+            lang=lang,
+            psm=psm,
+            fast_mode=True,
+            auto_rotate=True,
+        )
         match = find_best_title(
             lines,
             entries,

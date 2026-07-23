@@ -292,7 +292,6 @@ def launch_verification_ui(
     btn_approve = W.Button(description="Подтвердить", button_style="success")
     btn_skip = W.Button(description="Пропустить", button_style="warning")
     btn_like_prev = W.Button(description="На основе предыдущего", button_style="info")
-    btn_save = W.Button(description="Сохранить черновик")
     btn_rotate_left = W.Button(description="↶ Повернуть влево 90°")
     btn_rotate_right = W.Button(description="↷ Повернуть вправо 90°")
     btn_finish = W.Button(description="Завершить проверку и сохранить файлы", button_style="primary")
@@ -325,6 +324,10 @@ def launch_verification_ui(
     def remember_new_title(title: str) -> None:
         title = title.strip()
         if not title or _title_exists(title_options, title):
+            return
+        if re.search(r"\(\d+\)$", title):
+            return
+        if title == "Акт":
             return
         title_options.append(title)
         title_options.sort(key=str.casefold)
@@ -480,48 +483,154 @@ def launch_verification_ui(
         rotation = rotation_for(analysis)
         image_src = _image_data_uri(analysis.source_path)
         escaped_name = html.escape(analysis.source_path.name)
+        viewer_id = f"document-renamer-viewer-{state['index']}"
         with image_out:
             clear_output(wait=True)
             display(
                 DisplayHTML(
                     f"""
 <style>
-.document-renamer-zoom-wrap {{
+.document-renamer-viewer {{
   width: 100%;
-  max-height: 82vh;
-  overflow: auto;
   border: 1px solid #d0d7de;
   border-radius: 8px;
   background: #f6f8fa;
+  overflow: hidden;
+  user-select: none;
 }}
-.document-renamer-rotation-stage {{
-  min-height: 70vh;
+.document-renamer-zoom-toolbar {{
   display: flex;
   align-items: center;
-  justify-content: center;
-  overflow: auto;
+  gap: 6px;
+  padding: 7px 9px;
+  border-bottom: 1px solid #d0d7de;
+  background: #fff;
 }}
-.document-renamer-zoom-wrap img {{
-  display: block;
+.document-renamer-zoom-toolbar button {{
+  min-width: 38px;
+  padding: 4px 10px;
+  border: 1px solid #b7bec7;
+  border-radius: 6px;
+  background: #fff;
+  cursor: pointer;
+}}
+.document-renamer-zoom-value {{
+  min-width: 52px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}}
+.document-renamer-zoom-hint {{
+  margin-left: auto;
+  color: #57606a;
+  font-size: 12px;
+}}
+.document-renamer-zoom-viewport {{
+  position: relative;
   width: 100%;
-  height: auto;
+  height: 72vh;
+  min-height: 480px;
+  overflow: hidden;
   cursor: zoom-in;
-  transform: rotate({rotation}deg);
-  transform-origin: center center;
-  transition: width .12s ease, transform .16s ease;
+  touch-action: none;
 }}
-.document-renamer-zoom-wrap img.document-renamer-zoomed {{
-  width: auto;
-  max-width: none;
-  min-width: 180%;
-  cursor: zoom-out;
+.document-renamer-zoom-viewport img {{
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  display: block;
+  max-width: calc(100% - 20px);
+  max-height: calc(100% - 20px);
+  transform-origin: center center;
+  pointer-events: none;
+  will-change: transform;
 }}
 </style>
-<div class="document-renamer-zoom-wrap" title="Кликни по изображению, чтобы приблизить или вернуть обычный размер">
- <div class="document-renamer-rotation-stage">
-  <img src="{image_src}" alt="{escaped_name}" onclick="this.classList.toggle('document-renamer-zoomed')">
- </div>
+<div class="document-renamer-viewer" id="{viewer_id}">
+  <div class="document-renamer-zoom-toolbar">
+    <button type="button" data-zoom="out" title="Уменьшить">−</button>
+    <span class="document-renamer-zoom-value">100%</span>
+    <button type="button" data-zoom="in" title="Увеличить">+</button>
+    <button type="button" data-zoom="reset" title="Вернуть исходный масштаб">Сбросить</button>
+    <span class="document-renamer-zoom-hint">Колесо — масштаб · потянуть — перемещение · двойной клик — быстрое увеличение</span>
+  </div>
+  <div class="document-renamer-zoom-viewport" title="Прокрутите колесо для масштабирования">
+    <img src="{image_src}" alt="{escaped_name}" draggable="false">
+  </div>
 </div>
+<script>
+(() => {{
+  const root = document.getElementById({json.dumps(viewer_id)});
+  if (!root || root.dataset.ready === "1") return;
+  root.dataset.ready = "1";
+  const viewport = root.querySelector(".document-renamer-zoom-viewport");
+  const image = root.querySelector("img");
+  const value = root.querySelector(".document-renamer-zoom-value");
+  let zoom = 1;
+  let panX = 0;
+  let panY = 0;
+  let dragging = false;
+  let lastX = 0;
+  let lastY = 0;
+
+  const clamp = (number, low, high) => Math.min(high, Math.max(low, number));
+  function clampPan() {{
+    if (zoom <= 1) {{ panX = 0; panY = 0; return; }}
+    const maxX = viewport.clientWidth * (zoom - 1) / 2;
+    const maxY = viewport.clientHeight * (zoom - 1) / 2;
+    panX = clamp(panX, -maxX, maxX);
+    panY = clamp(panY, -maxY, maxY);
+  }}
+  function paint() {{
+    clampPan();
+    image.style.transform = `translate(calc(-50% + ${{panX}}px), calc(-50% + ${{panY}}px)) rotate({rotation}deg) scale(${{zoom}})`;
+    value.textContent = `${{Math.round(zoom * 100)}}%`;
+    viewport.style.cursor = zoom > 1 ? (dragging ? "grabbing" : "grab") : "zoom-in";
+  }}
+  function setZoom(nextZoom, clientX, clientY) {{
+    const next = clamp(nextZoom, 1, 6);
+    const rect = viewport.getBoundingClientRect();
+    const pointX = (clientX ?? rect.left + rect.width / 2) - rect.left - rect.width / 2;
+    const pointY = (clientY ?? rect.top + rect.height / 2) - rect.top - rect.height / 2;
+    const ratio = next / zoom;
+    panX = pointX - (pointX - panX) * ratio;
+    panY = pointY - (pointY - panY) * ratio;
+    zoom = next;
+    paint();
+  }}
+  viewport.addEventListener("wheel", (event) => {{
+    event.preventDefault();
+    setZoom(zoom * Math.exp(-event.deltaY * 0.0015), event.clientX, event.clientY);
+  }}, {{ passive: false }});
+  viewport.addEventListener("dblclick", (event) => {{
+    setZoom(zoom > 1.05 ? 1 : 2.5, event.clientX, event.clientY);
+  }});
+  viewport.addEventListener("pointerdown", (event) => {{
+    if (zoom <= 1) return;
+    dragging = true;
+    lastX = event.clientX;
+    lastY = event.clientY;
+    viewport.setPointerCapture(event.pointerId);
+    paint();
+  }});
+  viewport.addEventListener("pointermove", (event) => {{
+    if (!dragging) return;
+    panX += event.clientX - lastX;
+    panY += event.clientY - lastY;
+    lastX = event.clientX;
+    lastY = event.clientY;
+    paint();
+  }});
+  const stopDragging = () => {{ dragging = false; paint(); }};
+  viewport.addEventListener("pointerup", stopDragging);
+  viewport.addEventListener("pointercancel", stopDragging);
+  root.querySelector('[data-zoom="in"]').addEventListener("click", () => setZoom(zoom * 1.35));
+  root.querySelector('[data-zoom="out"]').addEventListener("click", () => setZoom(zoom / 1.35));
+  root.querySelector('[data-zoom="reset"]').addEventListener("click", () => {{ zoom = 1; panX = 0; panY = 0; paint(); }});
+  window.addEventListener("resize", paint);
+  paint();
+}})();
+</script>
 """
                 )
             )
@@ -587,11 +696,6 @@ def launch_verification_ui(
             state["index"] += 1
         render()
 
-    def on_save(_):
-        remember()
-        save_state("Черновик сохранён в таблицу. Файл пока не создавался.")
-        render()
-
     def rotate(step: int) -> None:
         analysis = current_analysis()
         remember()
@@ -634,8 +738,8 @@ def launch_verification_ui(
         )
         write_report(results, session_path.parent / "output_report.json")
         copied_results = [result for result in results if result.status == "copied"]
-        if dictionary_path is not None and not was_finalized:
-            increment_usage_counts(dictionary_path, Counter(result.title for result in copied_results))
+        # if dictionary_path is not None and not was_finalized:
+        #     increment_usage_counts(dictionary_path, Counter(result.title for result in copied_results))
         state["finalized"] = True
         save_state(
             f"Проверка завершена: сохранено {len(copied_results)}, пропущено {skipped}. "
@@ -677,7 +781,6 @@ def launch_verification_ui(
     btn_approve.on_click(on_approve)
     btn_skip.on_click(on_skip)
     btn_like_prev.on_click(on_like_prev)
-    btn_save.on_click(on_save)
     btn_rotate_left.on_click(on_rotate_left)
     btn_rotate_right.on_click(on_rotate_right)
     btn_finish.on_click(on_finish)
@@ -685,13 +788,19 @@ def launch_verification_ui(
     title_box.observe(update_preview, names="value")
 
     action_controls = W.GridBox(
-        [btn_prev, btn_next, btn_like_prev, btn_approve, btn_skip, btn_save, btn_rotate_left, btn_rotate_right],
+        [btn_prev, btn_next, btn_like_prev, btn_approve, btn_skip],
         layout=W.Layout(
             width="100%",
             grid_template_columns="repeat(auto-fit, minmax(170px, 1fr))",
             grid_gap="8px",
         ),
     )
+    rotation_controls = W.HBox(
+        [btn_rotate_left, btn_rotate_right],
+        layout=W.Layout(width="100%", gap="8px", margin="8px 0 0 0"),
+    )
+    btn_rotate_left.layout = W.Layout(width="50%")
+    btn_rotate_right.layout = W.Layout(width="50%")
 
     left_panel = W.VBox(
         [
@@ -699,6 +808,7 @@ def launch_verification_ui(
             page_selector,
             meta_out,
             action_controls,
+            rotation_controls,
             title_box,
             preview_html,
             note_box,

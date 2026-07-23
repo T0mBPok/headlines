@@ -12,6 +12,8 @@ Global:
   font_path: null
   log_level: info
   model_root_dir: ./models
+  use_preprocess_img: false
+  use_vertical_padding: false
 EngineConfig:
   onnxruntime:
     intra_op_num_threads: -1

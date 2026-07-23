@@ -18,4 +18,8 @@ export JUPYTER_DATA_DIR="$PWD/.cache/jupyter/data"
 export JUPYTER_CONFIG_DIR="$PWD/.cache/jupyter/config"
 export MPLCONFIGDIR="$PWD/.cache/matplotlib"
 
-python -m notebook DocumentRenamer.ipynb --no-browser --ip 127.0.0.1 --port 8888
+python -m notebook DocumentRenamer.ipynb \
+  --no-browser \
+  --ip 127.0.0.1 \
+  --port 8888 \
+  --IdentityProvider.token=''

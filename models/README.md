@@ -19,6 +19,9 @@ Russian OCR behavior:
   `models/PP-LCNet_x0_25_textline_ori_onnx/inference.onnx`
   or `models/ch_ppocr_mobile_v2.0_cls_mobile.onnx`
 - Recognition for Russian prefers `PP-OCRv5 eslav` and otherwise falls back to `PP-OCRv5 cyrillic` automatically.
+- Whole-document orientation uses `PP-LCNet_x1_0_doc_ori` when this file is present:
+  `models/PP-LCNet_x1_0_doc_ori_onnx/inference.onnx`.
+  The model classifies 0°, 90°, 180°, or 270° on a 224×224 preview before the single full OCR pass.
 - Matching additionally applies a very conservative visual-confusable normalization based on Unicode data before title matching.
 - If you have your own custom Russian `PP-OCRv6` recognition model, place:
   `models/PP-OCRv6_medium_rec_onnx/inference.onnx`

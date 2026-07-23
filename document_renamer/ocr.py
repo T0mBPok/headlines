@@ -7,6 +7,7 @@ import os
 import threading
 from functools import lru_cache
 from pathlib import Path
+from statistics import median
 
 import cv2
 import numpy as np
@@ -33,9 +34,14 @@ except ImportError:
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "rapidocr_config.yml"
 DEFAULT_MODEL_ROOT = PROJECT_ROOT / "models"
+DOC_ORIENTATION_MODEL_PATH = (
+    DEFAULT_MODEL_ROOT / "PP-LCNet_x1_0_doc_ori_onnx" / "inference.onnx"
+)
 GENERATED_CONFIG_DIR = PROJECT_ROOT / ".cache" / "rapidocr"
 OCR_RESULT_CACHE_DIR = PROJECT_ROOT / ".cache" / "ocr-results"
-OCR_CACHE_VERSION = 1
+OCR_CACHE_VERSION = 4
+DOC_ORIENTATION_LABELS = (0, 90, 180, 270)
+DOC_ORIENTATION_CONFIDENCE_THRESHOLD = 0.65
 RUSSIAN_LANG_HINTS = ("rus", "ru", "cyr", "kk", "kaz", "uk", "be", "bg", "sr")
 V6_REC_KEY_FILES = ("dict.txt", "keys.txt", "ppocr_keys_v1.txt")
 ESLAV_REC_KEY_FILES = ("ppocrv5_eslav_dict.txt", "dict.txt", "keys.txt")
@@ -210,6 +216,63 @@ def preprocess_image(image_path: Path):
     image = _deskew_image(image)
     image = _add_ocr_border(image)
     return image
+
+
+def _prepare_document_orientation_input(image: np.ndarray) -> np.ndarray:
+    height, width = image.shape[:2]
+    scale = 256.0 / max(min(height, width), 1)
+    resized_width = max(int(round(width * scale)), 224)
+    resized_height = max(int(round(height * scale)), 224)
+    resized = cv2.resize(
+        image,
+        (resized_width, resized_height),
+        interpolation=cv2.INTER_LINEAR,
+    )
+    left = (resized_width - 224) // 2
+    top = (resized_height - 224) // 2
+    cropped = resized[top : top + 224, left : left + 224]
+    rgb = cv2.cvtColor(cropped, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+    mean = np.asarray((0.485, 0.456, 0.406), dtype=np.float32)
+    std = np.asarray((0.229, 0.224, 0.225), dtype=np.float32)
+    normalized = (rgb - mean) / std
+    return np.transpose(normalized, (2, 0, 1))[None, ...].astype(np.float32)
+
+
+@lru_cache(maxsize=1)
+def _get_document_orientation_session():
+    if ort is None:
+        raise RuntimeError("onnxruntime is required for document orientation classification")
+    if not DOC_ORIENTATION_MODEL_PATH.exists():
+        raise FileNotFoundError(f"Document orientation model is missing: {DOC_ORIENTATION_MODEL_PATH}")
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 1
+    options.inter_op_num_threads = 1
+    return ort.InferenceSession(
+        str(DOC_ORIENTATION_MODEL_PATH),
+        sess_options=options,
+        providers=["CPUExecutionProvider"],
+    )
+
+
+def classify_document_orientation(image: np.ndarray) -> tuple[int, float]:
+    """Return the corrective counter-clockwise rotation and classifier confidence."""
+    session = _get_document_orientation_session()
+    input_name = session.get_inputs()[0].name
+    raw_scores = np.asarray(
+        session.run(None, {input_name: _prepare_document_orientation_input(image)})[0],
+        dtype=np.float32,
+    ).reshape(-1)
+    if raw_scores.size != len(DOC_ORIENTATION_LABELS):
+        raise RuntimeError(f"Unexpected orientation classifier output shape: {raw_scores.shape}")
+    raw_sum = float(np.sum(raw_scores))
+    if np.all(raw_scores >= 0.0) and abs(raw_sum - 1.0) <= 1e-3:
+        probabilities = raw_scores
+    else:
+        shifted = raw_scores - float(np.max(raw_scores))
+        probabilities = np.exp(shifted)
+        probabilities /= max(float(np.sum(probabilities)), 1e-8)
+    best_index = int(np.argmax(probabilities))
+    return DOC_ORIENTATION_LABELS[best_index], float(probabilities[best_index])
 
 
 def _build_ocr_variants(image) -> list[OCRVariant]:
@@ -747,6 +810,30 @@ def _line_set_strength(lines: list[OCRLine]) -> float:
     return high_conf_count * 28.0 + top_chars * 0.55 + average_conf * 1.1 + total_chars * 0.08
 
 
+def _orientation_line_set_signature(lines: list[OCRLine]) -> tuple[float, float, float, float, int]:
+    """Rank page orientations by horizontal text geometry, then OCR quality."""
+    if not lines:
+        return (0.0, 0.0, 0.0, 0.0, 0)
+
+    aspect_ratios = [line.width / max(line.height, 1) for line in lines]
+    horizontal_ratio = sum(ratio >= 1.5 for ratio in aspect_ratios) / len(aspect_ratios)
+    median_aspect = median(aspect_ratios)
+    average_confidence = sum(line.confidence for line in lines) / len(lines)
+    typical_height = median(max(line.height, 1) for line in lines)
+    top_heading_score = sum(
+        max(line.height / typical_height - 1.0, 0.0) * max(1.0 - line.y_ratio, 0.0)
+        for line in lines
+    )
+    total_characters = sum(len(line.text) for line in lines)
+    return (
+        horizontal_ratio,
+        median_aspect,
+        top_heading_score,
+        average_confidence,
+        total_characters,
+    )
+
+
 def _is_strong_line_set(lines: list[OCRLine]) -> bool:
     high_conf_count, top_chars, average_conf, total_chars = _line_set_signature(lines)
     return (
@@ -820,19 +907,47 @@ def extract_lines(
     psm: int = 6,
     fast_mode: bool = False,
     force_fallback: bool = False,
+    auto_rotate: bool = False,
 ) -> list[OCRLine]:
     del psm
     image = preprocess_image(image_path)
+    classifier_used = False
+    if auto_rotate and DOC_ORIENTATION_MODEL_PATH.exists():
+        orientation, orientation_confidence = classify_document_orientation(image)
+        if orientation_confidence >= DOC_ORIENTATION_CONFIDENCE_THRESHOLD:
+            image = _rotate_right_angle(image, orientation)
+            classifier_used = True
     original_shape = image.shape[:2]
 
     variants = _build_ocr_variants(image)
     primary_lines = _ocr_lines_for_image(variants[0].image, lang=lang)
-    if fast_mode:
-        return primary_lines
-
     line_sets = [primary_lines]
 
-    if _is_strong_line_set(primary_lines) and not force_fallback:
+    if _is_strong_line_set(primary_lines) and not force_fallback and (not auto_rotate or classifier_used):
+        return primary_lines
+
+    if auto_rotate and not classifier_used:
+        rotated_variants = [
+            OCRVariant(
+                name=f"base_rot_{angle}",
+                image=_rotate_right_angle(image, angle),
+                rotation=angle,
+            )
+            for angle in (90, 180, 270)
+        ]
+        for variant in rotated_variants:
+            line_sets.append(
+                _ocr_lines_for_image(
+                    variant.image,
+                    lang=lang,
+                )
+            )
+
+        best_oriented_lines = max(line_sets, key=_orientation_line_set_signature)
+        if fast_mode or _is_strong_line_set(best_oriented_lines):
+            return best_oriented_lines
+
+    if fast_mode:
         return primary_lines
 
     for variant in variants[1:]:
@@ -842,10 +957,12 @@ def extract_lines(
     if _is_strong_line_set(merged_non_rotated):
         return merged_non_rotated
 
-    fallback_variants = [
-        OCRVariant(name=f"base_rot_{angle}", image=_rotate_right_angle(image, angle), rotation=angle)
-        for angle in (-90, 90, 180)
-    ]
+    fallback_variants = []
+    if not auto_rotate:
+        fallback_variants.extend(
+            OCRVariant(name=f"base_rot_{angle}", image=_rotate_right_angle(image, angle), rotation=angle)
+            for angle in (90, 180, 270)
+        )
     contrast_image = variants[1].image
     fallback_variants.extend(
         OCRVariant(
@@ -874,6 +991,7 @@ def _ocr_cache_path(
     lang: str,
     fast_mode: bool,
     force_fallback: bool,
+    auto_rotate: bool,
     cache_dir: Path,
 ) -> tuple[Path, str]:
     stat = image_path.stat()
@@ -885,13 +1003,20 @@ def _ocr_cache_path(
         "lang": lang,
         "fast_mode": bool(fast_mode),
         "force_fallback": bool(force_fallback),
+        "auto_rotate": bool(auto_rotate),
         "use_cuda": os.getenv("DOCUMENT_RENAMER_RAPIDOCR_USE_CUDA", "0"),
     }
+    if auto_rotate and DOC_ORIENTATION_MODEL_PATH.exists():
+        orientation_stat = DOC_ORIENTATION_MODEL_PATH.stat()
+        fingerprint_payload["orientation_model"] = {
+            "size": orientation_stat.st_size,
+            "mtime_ns": orientation_stat.st_mtime_ns,
+        }
     fingerprint = hashlib.sha256(
         json.dumps(fingerprint_payload, ensure_ascii=True, sort_keys=True).encode("utf-8")
     ).hexdigest()
     path_key = hashlib.sha256(str(image_path.resolve()).encode("utf-8")).hexdigest()[:24]
-    mode = "fast" if fast_mode else "full"
+    mode = "fast-rot" if fast_mode and auto_rotate else "fast" if fast_mode else "full"
     return cache_dir / f"{path_key}-{mode}.json", fingerprint
 
 
@@ -902,6 +1027,7 @@ def extract_lines_cached(
     psm: int = 6,
     fast_mode: bool = False,
     force_fallback: bool = False,
+    auto_rotate: bool = False,
     cache_dir: Path = OCR_RESULT_CACHE_DIR,
 ) -> list[OCRLine]:
     """Return cached OCR lines when the image and OCR settings are unchanged."""
@@ -910,6 +1036,7 @@ def extract_lines_cached(
         lang=lang,
         fast_mode=fast_mode,
         force_fallback=force_fallback,
+        auto_rotate=auto_rotate,
         cache_dir=cache_dir,
     )
     try:
@@ -925,6 +1052,7 @@ def extract_lines_cached(
         psm=psm,
         fast_mode=fast_mode,
         force_fallback=force_fallback,
+        auto_rotate=auto_rotate,
     )
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
