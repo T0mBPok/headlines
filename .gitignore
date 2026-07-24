@@ -5,3 +5,5 @@ output/
 pages/
 reports/
 reports/
+.codex
+.agents
